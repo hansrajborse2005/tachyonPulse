@@ -1,0 +1,482 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TachyonPulse | System Monitor</title>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: #0b1120;
+            color: #e5e7eb;
+            min-height: 100vh;
+        }
+
+        header {
+            padding: 22px 5%;
+            background: #111b2e;
+            border-bottom: 1px solid #263449;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        header h1 {
+            color: #38bdf8;
+            font-size: 26px;
+        }
+
+        .connection {
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        main {
+            max-width: 1200px;
+            margin: 30px auto;
+            padding: 0 20px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 25px;
+            align-items: center;
+        }
+
+        input {
+            background: #172338;
+            border: 1px solid #334155;
+            color: white;
+            padding: 12px;
+            border-radius: 7px;
+            min-width: 180px;
+        }
+
+        button {
+            border: none;
+            padding: 12px 20px;
+            border-radius: 7px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .start {
+            background: #16a34a;
+            color: white;
+        }
+
+        .stop {
+            background: #dc2626;
+            color: white;
+        }
+
+        .refresh {
+            background: #2563eb;
+            color: white;
+        }
+
+        .cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 18px;
+            margin-bottom: 25px;
+        }
+
+        .card {
+            background: #172338;
+            border: 1px solid #263449;
+            padding: 22px;
+            border-radius: 12px;
+        }
+
+        .card h3 {
+            color: #94a3b8;
+            font-size: 14px;
+            margin-bottom: 15px;
+        }
+
+        .value {
+            font-size: 30px;
+            font-weight: bold;
+            color: #38bdf8;
+        }
+
+        .unit {
+            font-size: 14px;
+            color: #94a3b8;
+        }
+
+        .panel {
+            background: #172338;
+            border: 1px solid #263449;
+            border-radius: 12px;
+            padding: 22px;
+            margin-bottom: 22px;
+        }
+
+        .panel h2 {
+            font-size: 18px;
+            margin-bottom: 18px;
+        }
+
+        canvas {
+            width: 100%;
+            height: 220px;
+            display: block;
+        }
+
+        #message {
+            margin: 15px 0;
+            color: #fbbf24;
+            min-height: 20px;
+        }
+
+        .status {
+            color: #94a3b8;
+            margin-top: 15px;
+        }
+
+        footer {
+            text-align: center;
+            color: #64748b;
+            padding: 25px;
+        }
+
+        @media (max-width: 600px) {
+            header {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .controls input,
+            .controls button {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h1>⚡ TachyonPulse</h1>
+    <div class="connection" id="connection">Checking API connection...</div>
+</header>
+
+<main>
+
+    <section class="controls">
+        <input
+            type="number"
+            id="pid"
+            placeholder="Enter Target PID"
+            min="1"
+        >
+
+        <button class="start" id="startBtn" onclick="startMonitoring()">
+            Start Monitoring
+        </button>
+
+        <button class="stop" id="stopBtn" onclick="stopMonitoring()">
+            Stop Monitoring
+        </button>
+
+        <button class="refresh" onclick="refreshStatus()">
+            Refresh
+        </button>
+    </section>
+
+    <div id="message"></div>
+
+    <section class="cards">
+
+        <div class="card">
+            <h3>CPU Usage</h3>
+            <div class="value" id="cpu">0.0%</div>
+        </div>
+
+        <div class="card">
+            <h3>Memory Usage</h3>
+            <div class="value" id="memory">0.0 MB</div>
+        </div>
+
+        <div class="card">
+            <h3>Process Count</h3>
+            <div class="value" id="processes">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Total Threads</h3>
+            <div class="value" id="threads">0</div>
+        </div>
+
+    </section>
+
+    <section class="panel">
+        <h2>CPU Usage History</h2>
+        <canvas id="cpuChart" width="1000" height="220"></canvas>
+    </section>
+
+    <section class="panel">
+        <h2>Memory Usage History</h2>
+        <canvas id="memoryChart" width="1000" height="220"></canvas>
+    </section>
+
+    <section class="panel">
+        <h2>Monitoring Information</h2>
+        <p id="target">Target PID: Not selected</p>
+        <p class="status" id="monitorStatus">Status: Idle</p>
+        <p class="status" id="sampleCount">Samples: 0</p>
+    </section>
+
+</main>
+
+<footer>
+    TachyonPulse | Process Monitoring System
+</footer>
+
+<script>
+    let pollingTimer = null;
+    let cpuHistory = [];
+    let memoryHistory = [];
+    let activePid = null;
+
+    const MAX_POINTS = 30;
+
+    function showMessage(message) {
+        document.getElementById("message").textContent = message;
+    }
+
+    function getPid() {
+        const value = Number(document.getElementById("pid").value);
+
+        if (!Number.isInteger(value) || value <= 0) {
+            throw new Error("Please enter a valid process ID.");
+        }
+
+        return value;
+    }
+
+    async function apiRequest(url, options = {}) {
+        const response = await fetch(url, options);
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.detail || "API request failed.");
+        }
+
+        return data;
+    }
+
+    async function checkConnection() {
+        const element = document.getElementById("connection");
+
+        try {
+            await apiRequest("/health");
+            element.textContent = "● API Connected";
+            element.style.color = "#4ade80";
+        } catch (error) {
+            element.textContent = "● API Disconnected";
+            element.style.color = "#f87171";
+        }
+    }
+
+    function updateMetrics(stats) {
+        document.getElementById("cpu").textContent =
+            Number(stats.total_cpu_usage || 0).toFixed(1) + "%";
+
+        document.getElementById("memory").textContent =
+            Number(stats.total_memory_mb || 0).toFixed(2) + " MB";
+
+        document.getElementById("processes").textContent =
+            stats.process_count ?? 0;
+
+        document.getElementById("threads").textContent =
+            stats.total_threads ?? 0;
+
+        cpuHistory.push(Number(stats.total_cpu_usage || 0));
+        memoryHistory.push(Number(stats.total_memory_mb || 0));
+
+        if (cpuHistory.length > MAX_POINTS) {
+            cpuHistory.shift();
+            memoryHistory.shift();
+        }
+
+        drawChart("cpuChart", cpuHistory, "#38bdf8");
+        drawChart("memoryChart", memoryHistory, "#4ade80");
+
+        document.getElementById("sampleCount").textContent =
+            "Samples: " + cpuHistory.length;
+    }
+
+    function drawChart(canvasId, values, color) {
+        const canvas = document.getElementById(canvasId);
+        const ctx = canvas.getContext("2d");
+
+        const width = canvas.width;
+        const height = canvas.height;
+
+        ctx.clearRect(0, 0, width, height);
+
+        ctx.strokeStyle = "#334155";
+        ctx.lineWidth = 1;
+
+        for (let i = 0; i < 5; i++) {
+            const y = i * height / 4;
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(width, y);
+            ctx.stroke();
+        }
+
+        if (values.length === 0) return;
+
+        const maxValue = Math.max(...values, 1) * 1.2;
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+
+        values.forEach((value, index) => {
+            const x = values.length === 1
+                ? width
+                : index * width / (MAX_POINTS - 1);
+
+            const y = height - (value / maxValue) * (height - 20) - 10;
+
+            if (index === 0) {
+                ctx.moveTo(x, y);
+            } else {
+                ctx.lineTo(x, y);
+            }
+        });
+
+        ctx.stroke();
+    }
+
+    async function startMonitoring() {
+        try {
+            const pid = getPid();
+
+            showMessage("Starting background monitoring...");
+
+            const result = await apiRequest(
+                `/monitor/${pid}/start?interval=2`,
+                { method: "POST" }
+            );
+
+            activePid = pid;
+
+            document.getElementById("target").textContent =
+                "Target PID: " + pid;
+
+            document.getElementById("monitorStatus").textContent =
+                "Status: " + result.status;
+
+            if (pollingTimer) {
+                clearInterval(pollingTimer);
+            }
+
+            cpuHistory = [];
+            memoryHistory = [];
+
+            await refreshStatus();
+
+            pollingTimer = setInterval(refreshStatus, 2000);
+
+            showMessage("Monitoring started successfully.");
+
+        } catch (error) {
+            showMessage(error.message);
+        }
+    }
+
+    async function stopMonitoring() {
+        try {
+            const pid = activePid || getPid();
+
+            const result = await apiRequest(
+                `/monitor/${pid}/stop`,
+                { method: "POST" }
+            );
+
+            if (pollingTimer) {
+                clearInterval(pollingTimer);
+                pollingTimer = null;
+            }
+
+            document.getElementById("monitorStatus").textContent =
+                "Status: " + result.status;
+
+            showMessage("Stop request sent successfully.");
+
+        } catch (error) {
+            showMessage(error.message);
+        }
+    }
+
+    async function refreshStatus() {
+        try {
+            const pid = activePid || getPid();
+
+            const result = await apiRequest(
+                `/monitor/${pid}/history?limit=30`
+            );
+
+            const samples = result.samples || [];
+
+            if (samples.length > 0) {
+                const latest = samples[samples.length - 1];
+
+                if (cpuHistory.length === 0) {
+                    samples.forEach(updateMetrics);
+                } else {
+                    updateMetrics(latest);
+                }
+            }
+
+            const status = await apiRequest(
+                `/monitor/${pid}/status`
+            );
+
+            document.getElementById("monitorStatus").textContent =
+                "Status: " + status.status;
+
+            document.getElementById("target").textContent =
+                "Target PID: " + pid;
+
+            if (status.status !== "running" && pollingTimer) {
+                clearInterval(pollingTimer);
+                pollingTimer = null;
+                showMessage("Monitoring is no longer running.");
+            }
+
+        } catch (error) {
+            showMessage(error.message);
+        }
+    }
+
+    checkConnection();
+    setInterval(checkConnection, 10000);
+</script>
+
+</body>
+</html>
