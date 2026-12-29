@@ -91,6 +91,37 @@ def system_info():
         "cpu_cores": psutil.cpu_count()
     }
 
+@app.get("/processes")
+def list_processes():
+    processes = []
+
+    for process in psutil.process_iter(
+        ["pid", "name", "status", "username"]
+    ):
+        try:
+            info = process.info
+
+            memory_mb = process.memory_info().rss / (1024 * 1024)
+
+            processes.append({
+                "pid": info["pid"],
+                "name": info["name"] or "Unknown",
+                "status": info["status"],
+                "username": info["username"],
+                "memory_mb": round(memory_mb, 2)
+            })
+
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    processes.sort(key=lambda item: (item["name"] or "").lower())
+
+    return {
+        "total_processes": len(processes),
+        "processes": processes
+    }
+
+
 
 # ------------------------------------------
 # DASHBOARD ROUTE

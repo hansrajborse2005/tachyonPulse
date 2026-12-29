@@ -1,4 +1,5 @@
 
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -51,17 +52,30 @@
             display: flex;
             gap: 12px;
             flex-wrap: wrap;
-            margin-bottom: 25px;
+            margin-bottom: 20px;
             align-items: center;
         }
 
-        input {
+        input,
+        select {
             background: #172338;
             border: 1px solid #334155;
             color: white;
             padding: 12px;
             border-radius: 7px;
             min-width: 180px;
+            font-size: 14px;
+        }
+
+        select {
+            flex: 1;
+            min-width: 260px;
+            cursor: pointer;
+        }
+
+        select option {
+            background: #172338;
+            color: white;
         }
 
         button {
@@ -118,11 +132,6 @@
             color: #38bdf8;
         }
 
-        .unit {
-            font-size: 14px;
-            color: #94a3b8;
-        }
-
         .panel {
             background: #172338;
             border: 1px solid #263449;
@@ -153,6 +162,18 @@
             margin-top: 15px;
         }
 
+        .selector-heading {
+            color: #94a3b8;
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+
+        .process-info {
+            color: #94a3b8;
+            font-size: 13px;
+            margin-top: 10px;
+        }
+
         footer {
             text-align: center;
             color: #64748b;
@@ -166,6 +187,7 @@
             }
 
             .controls input,
+            .controls select,
             .controls button {
                 width: 100%;
             }
@@ -177,34 +199,82 @@
 
 <header>
     <h1>⚡ TachyonPulse</h1>
-    <div class="connection" id="connection">Checking API connection...</div>
+    <div class="connection" id="connection">
+        Checking API connection...
+    </div>
 </header>
 
 <main>
 
-    <section class="controls">
-        <input
-            type="number"
-            id="pid"
-            placeholder="Enter Target PID"
-            min="1"
-        >
+    <!-- PROCESS SELECTOR -->
+    <section class="panel">
+        <h2>Process Selector</h2>
 
-        <button class="start" id="startBtn" onclick="startMonitoring()">
-            Start Monitoring
-        </button>
+        <p class="selector-heading">
+            Select a running process to monitor:
+        </p>
 
-        <button class="stop" id="stopBtn" onclick="stopMonitoring()">
-            Stop Monitoring
-        </button>
+        <section class="controls">
+            <select id="processSelect">
+                <option value="">Loading processes...</option>
+            </select>
 
-        <button class="refresh" onclick="refreshStatus()">
-            Refresh
-        </button>
+            <button
+                class="refresh"
+                id="refreshProcessesBtn"
+                onclick="loadProcesses()"
+            >
+                Refresh Processes
+            </button>
+        </section>
+
+        <p class="process-info" id="processCount">
+            Available processes: 0
+        </p>
     </section>
 
-    <div id="message"></div>
+    <!-- MONITORING CONTROLS -->
+    <section class="panel">
+        <h2>Monitoring Controls</h2>
 
+        <section class="controls">
+
+            <input
+                type="number"
+                id="pid"
+                placeholder="Enter Target PID"
+                min="1"
+            >
+
+            <button
+                class="start"
+                id="startBtn"
+                onclick="startMonitoring()"
+            >
+                Start Monitoring
+            </button>
+
+            <button
+                class="stop"
+                id="stopBtn"
+                onclick="stopMonitoring()"
+            >
+                Stop Monitoring
+            </button>
+
+            <button
+                class="refresh"
+                onclick="refreshStatus()"
+            >
+                Refresh
+            </button>
+
+        </section>
+
+        <div id="message"></div>
+    </section>
+
+    <!-- METRIC CARDS -->
     <section class="cards">
 
         <div class="card">
@@ -229,21 +299,31 @@
 
     </section>
 
+    <!-- CPU CHART -->
     <section class="panel">
         <h2>CPU Usage History</h2>
         <canvas id="cpuChart" width="1000" height="220"></canvas>
     </section>
 
+    <!-- MEMORY CHART -->
     <section class="panel">
         <h2>Memory Usage History</h2>
         <canvas id="memoryChart" width="1000" height="220"></canvas>
     </section>
 
+    <!-- MONITORING INFORMATION -->
     <section class="panel">
         <h2>Monitoring Information</h2>
+
         <p id="target">Target PID: Not selected</p>
-        <p class="status" id="monitorStatus">Status: Idle</p>
-        <p class="status" id="sampleCount">Samples: 0</p>
+
+        <p class="status" id="monitorStatus">
+            Status: Idle
+        </p>
+
+        <p class="status" id="sampleCount">
+            Samples: 0
+        </p>
     </section>
 
 </main>
@@ -254,18 +334,33 @@
 
 <script>
     let pollingTimer = null;
+
     let cpuHistory = [];
     let memoryHistory = [];
+
     let activePid = null;
+    let lastSampleTimestamp = null;
+
+    let availableProcesses = [];
 
     const MAX_POINTS = 30;
+
+    // --------------------------------------------------
+    // MESSAGE DISPLAY
+    // --------------------------------------------------
 
     function showMessage(message) {
         document.getElementById("message").textContent = message;
     }
 
+    // --------------------------------------------------
+    // PID VALIDATION
+    // --------------------------------------------------
+
     function getPid() {
-        const value = Number(document.getElementById("pid").value);
+        const value = Number(
+            document.getElementById("pid").value
+        );
 
         if (!Number.isInteger(value) || value <= 0) {
             throw new Error("Please enter a valid process ID.");
@@ -274,30 +369,195 @@
         return value;
     }
 
+    // --------------------------------------------------
+    // API REQUEST HELPER
+    // --------------------------------------------------
+
     async function apiRequest(url, options = {}) {
         const response = await fetch(url, options);
 
-        const data = await response.json();
+        let data;
+
+        try {
+            data = await response.json();
+        } catch {
+            throw new Error("Invalid response received from API.");
+        }
 
         if (!response.ok) {
-            throw new Error(data.detail || "API request failed.");
+            throw new Error(
+                data.detail || "API request failed."
+            );
         }
 
         return data;
     }
+
+    // --------------------------------------------------
+    // API CONNECTION CHECK
+    // --------------------------------------------------
 
     async function checkConnection() {
         const element = document.getElementById("connection");
 
         try {
             await apiRequest("/health");
+
             element.textContent = "● API Connected";
             element.style.color = "#4ade80";
+
         } catch (error) {
             element.textContent = "● API Disconnected";
             element.style.color = "#f87171";
         }
     }
+
+    // --------------------------------------------------
+    // LOAD AVAILABLE PROCESSES
+    // --------------------------------------------------
+
+    async function loadProcesses() {
+        const select = document.getElementById("processSelect");
+        const refreshButton = document.getElementById(
+            "refreshProcessesBtn"
+        );
+
+        const previousPid = select.value;
+
+        refreshButton.disabled = true;
+        refreshButton.textContent = "Loading...";
+
+        try {
+            const result = await apiRequest("/processes");
+
+            const processes = result.processes || [];
+
+            // Show only currently running processes.
+            availableProcesses = processes.filter(
+                process => process.status === "running"
+            );
+
+            // Remove existing options.
+            select.innerHTML = "";
+
+            const defaultOption = document.createElement("option");
+
+            defaultOption.value = "";
+            defaultOption.textContent = "-- Select a running process --";
+
+            select.appendChild(defaultOption);
+
+            availableProcesses.forEach(process => {
+                const option = document.createElement("option");
+
+                option.value = process.pid;
+
+                const memory = Number(
+                    process.memory_mb || 0
+                ).toFixed(2);
+
+                option.textContent =
+                    `${process.name} | PID: ${process.pid} | ${memory} MB`;
+
+                select.appendChild(option);
+            });
+
+            document.getElementById("processCount").textContent =
+                `Available running processes: ${availableProcesses.length}`;
+
+            // Keep the previous selection if it still exists.
+            if (
+                previousPid &&
+                availableProcesses.some(
+                    process => String(process.pid) === previousPid
+                )
+            ) {
+                select.value = previousPid;
+
+            } else if (
+                activePid &&
+                availableProcesses.some(
+                    process => process.pid === activePid
+                )
+            ) {
+                select.value = String(activePid);
+            }
+
+            // If nothing is selected, do not overwrite a manually
+            // entered PID in the input field.
+            if (select.value) {
+                document.getElementById("pid").value = select.value;
+            }
+
+            if (availableProcesses.length === 0) {
+                showMessage("No running processes were found.");
+            } else {
+                showMessage(
+                    `Loaded ${availableProcesses.length} running processes.`
+                );
+            }
+
+        } catch (error) {
+            select.innerHTML = "";
+
+            const option = document.createElement("option");
+            option.value = "";
+            option.textContent = "Unable to load processes";
+
+            select.appendChild(option);
+
+            showMessage(
+                "Could not load processes: " + error.message
+            );
+
+        } finally {
+            refreshButton.disabled = false;
+            refreshButton.textContent = "Refresh Processes";
+        }
+    }
+
+    // --------------------------------------------------
+    // PROCESS SELECTION
+    // --------------------------------------------------
+
+    document.getElementById("processSelect").addEventListener(
+        "change",
+        function () {
+            const selectedPid = this.value;
+
+            if (!selectedPid) {
+                return;
+            }
+
+            document.getElementById("pid").value = selectedPid;
+
+            const selectedProcess = availableProcesses.find(
+                process => String(process.pid) === selectedPid
+            );
+
+            if (selectedProcess) {
+                showMessage(
+                    `Selected ${selectedProcess.name} (PID: ${selectedPid}).`
+                );
+            }
+        }
+    );
+
+    // Keep manual PID entry supported.
+    document.getElementById("pid").addEventListener(
+        "input",
+        function () {
+            const select = document.getElementById("processSelect");
+
+            if (select.value !== this.value) {
+                select.value = "";
+            }
+        }
+    );
+
+    // --------------------------------------------------
+    // UPDATE METRICS
+    // --------------------------------------------------
 
     function updateMetrics(stats) {
         document.getElementById("cpu").textContent =
@@ -312,8 +572,13 @@
         document.getElementById("threads").textContent =
             stats.total_threads ?? 0;
 
-        cpuHistory.push(Number(stats.total_cpu_usage || 0));
-        memoryHistory.push(Number(stats.total_memory_mb || 0));
+        cpuHistory.push(
+            Number(stats.total_cpu_usage || 0)
+        );
+
+        memoryHistory.push(
+            Number(stats.total_memory_mb || 0)
+        );
 
         if (cpuHistory.length > MAX_POINTS) {
             cpuHistory.shift();
@@ -321,11 +586,20 @@
         }
 
         drawChart("cpuChart", cpuHistory, "#38bdf8");
-        drawChart("memoryChart", memoryHistory, "#4ade80");
+
+        drawChart(
+            "memoryChart",
+            memoryHistory,
+            "#4ade80"
+        );
 
         document.getElementById("sampleCount").textContent =
-            "Samples: " + cpuHistory.length;
+            "Samples displayed: " + cpuHistory.length;
     }
+
+    // --------------------------------------------------
+    // DRAW CHARTS
+    // --------------------------------------------------
 
     function drawChart(canvasId, values, color) {
         const canvas = document.getElementById(canvasId);
@@ -336,18 +610,22 @@
 
         ctx.clearRect(0, 0, width, height);
 
+        // Horizontal grid lines.
         ctx.strokeStyle = "#334155";
         ctx.lineWidth = 1;
 
         for (let i = 0; i < 5; i++) {
             const y = i * height / 4;
+
             ctx.beginPath();
             ctx.moveTo(0, y);
             ctx.lineTo(width, y);
             ctx.stroke();
         }
 
-        if (values.length === 0) return;
+        if (values.length === 0) {
+            return;
+        }
 
         const maxValue = Math.max(...values, 1) * 1.2;
 
@@ -360,7 +638,8 @@
                 ? width
                 : index * width / (MAX_POINTS - 1);
 
-            const y = height - (value / maxValue) * (height - 20) - 10;
+            const y =
+                height - (value / maxValue) * (height - 20) - 10;
 
             if (index === 0) {
                 ctx.moveTo(x, y);
@@ -371,6 +650,10 @@
 
         ctx.stroke();
     }
+
+    // --------------------------------------------------
+    // START MONITORING
+    // --------------------------------------------------
 
     async function startMonitoring() {
         try {
@@ -393,10 +676,15 @@
 
             if (pollingTimer) {
                 clearInterval(pollingTimer);
+                pollingTimer = null;
             }
 
             cpuHistory = [];
             memoryHistory = [];
+            lastSampleTimestamp = null;
+
+            drawChart("cpuChart", cpuHistory, "#38bdf8");
+            drawChart("memoryChart", memoryHistory, "#4ade80");
 
             await refreshStatus();
 
@@ -408,6 +696,10 @@
             showMessage(error.message);
         }
     }
+
+    // --------------------------------------------------
+    // STOP MONITORING
+    // --------------------------------------------------
 
     async function stopMonitoring() {
         try {
@@ -426,12 +718,16 @@
             document.getElementById("monitorStatus").textContent =
                 "Status: " + result.status;
 
-            showMessage("Stop request sent successfully.");
+            showMessage("Monitoring stopped successfully.");
 
         } catch (error) {
             showMessage(error.message);
         }
     }
+
+    // --------------------------------------------------
+    // REFRESH MONITORING STATUS AND HISTORY
+    // --------------------------------------------------
 
     async function refreshStatus() {
         try {
@@ -444,12 +740,28 @@
             const samples = result.samples || [];
 
             if (samples.length > 0) {
-                const latest = samples[samples.length - 1];
-
+                // First load: draw the available history.
                 if (cpuHistory.length === 0) {
-                    samples.forEach(updateMetrics);
+                    const recentSamples = samples.slice(-MAX_POINTS);
+
+                    recentSamples.forEach(sample => {
+                        updateMetrics(sample);
+                    });
+
+                    lastSampleTimestamp =
+                        recentSamples[recentSamples.length - 1].timestamp;
+
                 } else {
-                    updateMetrics(latest);
+                    // Add a new point only when a new sample exists.
+                    const latest = samples[samples.length - 1];
+
+                    if (
+                        latest.timestamp !== lastSampleTimestamp
+                    ) {
+                        updateMetrics(latest);
+
+                        lastSampleTimestamp = latest.timestamp;
+                    }
                 }
             }
 
@@ -463,9 +775,13 @@
             document.getElementById("target").textContent =
                 "Target PID: " + pid;
 
-            if (status.status !== "running" && pollingTimer) {
+            if (
+                status.status !== "running" &&
+                pollingTimer
+            ) {
                 clearInterval(pollingTimer);
                 pollingTimer = null;
+
                 showMessage("Monitoring is no longer running.");
             }
 
@@ -474,8 +790,20 @@
         }
     }
 
-    checkConnection();
-    setInterval(checkConnection, 10000);
+    // --------------------------------------------------
+    // INITIALIZE DASHBOARD
+    // --------------------------------------------------
+
+    async function initializeDashboard() {
+        await checkConnection();
+
+        await loadProcesses();
+
+        setInterval(checkConnection, 10000);
+    }
+
+    initializeDashboard();
+
 </script>
 
 </body>
