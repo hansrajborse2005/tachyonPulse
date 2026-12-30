@@ -7,14 +7,14 @@ from monitor import get_process_tree_stats
 
 
 class MonitoringManager:
-    """Manage continuous background monitoring sessions."""
+    """Manage multiple background process-monitoring sessions."""
 
     def __init__(self):
         self._sessions = {}
         self._lock = threading.Lock()
 
     def start(self, pid, interval, save_callback):
-        """Start background monitoring for a target PID."""
+        """Start monitoring a process in its own background thread."""
 
         try:
             process = psutil.Process(pid)
@@ -56,11 +56,10 @@ class MonitoringManager:
             return True, "running"
 
     def _monitor_loop(self, pid, interval, stop_event, save_callback):
-        """Collect samples until stopped or the target exits."""
+        """Collect and save samples until monitoring stops."""
 
         try:
             while not stop_event.is_set():
-
                 stats = get_process_tree_stats(
                     pid,
                     interval=1.0
@@ -99,11 +98,11 @@ class MonitoringManager:
             with self._lock:
                 session = self._sessions.get(pid)
 
-                if session and session["status"] == "running":
+                if session and session["status"] in ("running", "stopping"):
                     session["status"] = "stopped"
 
     def stop(self, pid):
-        """Request a background monitoring session to stop."""
+        """Request a monitoring session to stop."""
 
         with self._lock:
             session = self._sessions.get(pid)
@@ -122,12 +121,13 @@ class MonitoringManager:
 
         with self._lock:
             if not thread.is_alive():
-                session["status"] = "stopped"
+                if session["status"] == "stopping":
+                    session["status"] = "stopped"
 
             return True, session["status"]
 
     def get_status(self, pid):
-        """Return the current monitoring session status."""
+        """Return the status of one monitoring session."""
 
         with self._lock:
             session = self._sessions.get(pid)
@@ -146,6 +146,20 @@ class MonitoringManager:
                 "interval_seconds": session["interval"],
                 "error": session["error"]
             }
+
+    def get_all_statuses(self):
+        """Return the status of every known monitoring session."""
+
+        with self._lock:
+            return [
+                {
+                    "target_pid": pid,
+                    "status": session["status"],
+                    "interval_seconds": session["interval"],
+                    "error": session["error"]
+                }
+                for pid, session in self._sessions.items()
+            ]
 
 
 monitoring_manager = MonitoringManager()

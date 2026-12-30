@@ -4,6 +4,7 @@
 
 
 
+
 from collections import defaultdict, deque
 from threading import Lock
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 import psutil
 
 from monitor import get_process_tree_stats
@@ -27,26 +29,13 @@ app = FastAPI(title="TachyonPulse")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-# ------------------------------------------
-# DASHBOARD STATIC FILES
-# ------------------------------------------
-
 app.mount(
     "/static",
     StaticFiles(directory=STATIC_DIR),
     name="static"
 )
 
-# ------------------------------------------
-# DATABASE INITIALIZATION
-# ------------------------------------------
-
 initialize_database()
-
-
-# ------------------------------------------
-# IN-MEMORY MONITORING HISTORY
-# ------------------------------------------
 
 monitoring_history = defaultdict(
     lambda: deque(maxlen=100)
@@ -55,6 +44,19 @@ monitoring_history = defaultdict(
 history_lock = Lock()
 
 
+# ------------------------------------------
+# REQUEST MODELS
+# ------------------------------------------
+
+class BulkMonitorRequest(BaseModel):
+    pids: list[int] = Field(min_length=1, max_length=100)
+    interval: float = Field(default=2.0, ge=1.0, le=60.0)
+
+
+# ------------------------------------------
+# SHARED FUNCTIONS
+# ------------------------------------------
+
 def save_monitoring_sample(pid, stats):
     """Save monitoring samples in memory and SQLite."""
 
@@ -62,6 +64,14 @@ def save_monitoring_sample(pid, stats):
 
     with history_lock:
         monitoring_history[pid].append(stats)
+
+
+def validate_pid(pid):
+    if pid <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid process ID"
+        )
 
 
 # ------------------------------------------
@@ -78,9 +88,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy"
-    }
+    return {"status": "healthy"}
 
 
 @app.get("/system")
@@ -91,6 +99,11 @@ def system_info():
         "cpu_cores": psutil.cpu_count()
     }
 
+
+# ------------------------------------------
+# PROCESS LIST
+# ------------------------------------------
+
 @app.get("/processes")
 def list_processes():
     processes = []
@@ -100,7 +113,6 @@ def list_processes():
     ):
         try:
             info = process.info
-
             memory_mb = process.memory_info().rss / (1024 * 1024)
 
             processes.append({
@@ -114,7 +126,9 @@ def list_processes():
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    processes.sort(key=lambda item: (item["name"] or "").lower())
+    processes.sort(
+        key=lambda item: (item["name"] or "").lower()
+    )
 
     return {
         "total_processes": len(processes),
@@ -122,9 +136,8 @@ def list_processes():
     }
 
 
-
 # ------------------------------------------
-# DASHBOARD ROUTE
+# DASHBOARD
 # ------------------------------------------
 
 @app.get("/dashboard")
@@ -141,17 +154,126 @@ def dashboard():
 
 
 # ------------------------------------------
-# PROCESS MONITORING
+# MULTI-PROCESS MONITORING
+# ------------------------------------------
+
+@app.get("/monitor/sessions")
+def get_all_monitoring_sessions():
+    """Get all known monitoring sessions."""
+
+    return {
+        "total_sessions": len(
+            monitoring_manager.get_all_statuses()
+        ),
+        "sessions": monitoring_manager.get_all_statuses()
+    }
+
+
+@app.post("/monitor/bulk/start")
+def start_multiple_monitors(request: BulkMonitorRequest):
+    """Start background monitoring for multiple PIDs."""
+
+    if any(pid <= 0 for pid in request.pids):
+        raise HTTPException(
+            status_code=400,
+            detail="All process IDs must be positive integers"
+        )
+
+    if len(set(request.pids)) != len(request.pids):
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate process IDs are not allowed"
+        )
+
+    results = []
+
+    for pid in request.pids:
+        try:
+            started, status = monitoring_manager.start(
+                pid,
+                request.interval,
+                save_monitoring_sample
+            )
+
+            results.append({
+                "target_pid": pid,
+                "started": started,
+                "status": status,
+                "error": None
+            })
+
+        except psutil.NoSuchProcess:
+            results.append({
+                "target_pid": pid,
+                "started": False,
+                "status": "not_found",
+                "error": "Target process not found"
+            })
+
+        except psutil.AccessDenied:
+            results.append({
+                "target_pid": pid,
+                "started": False,
+                "status": "error",
+                "error": "Access denied to target process"
+            })
+
+        except Exception as exc:
+            results.append({
+                "target_pid": pid,
+                "started": False,
+                "status": "error",
+                "error": str(exc)
+            })
+
+    return {
+        "message": "Bulk monitoring request processed",
+        "total_requested": len(request.pids),
+        "results": results
+    }
+
+
+@app.post("/monitor/bulk/stop")
+def stop_multiple_monitors(request: BulkMonitorRequest):
+    """Stop background monitoring for multiple PIDs."""
+
+    if any(pid <= 0 for pid in request.pids):
+        raise HTTPException(
+            status_code=400,
+            detail="All process IDs must be positive integers"
+        )
+
+    if len(set(request.pids)) != len(request.pids):
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate process IDs are not allowed"
+        )
+
+    results = []
+
+    for pid in request.pids:
+        found, status = monitoring_manager.stop(pid)
+
+        results.append({
+            "target_pid": pid,
+            "found": found,
+            "status": status
+        })
+
+    return {
+        "message": "Bulk stop request processed",
+        "total_requested": len(request.pids),
+        "results": results
+    }
+
+
+# ------------------------------------------
+# SINGLE-PROCESS MONITORING
 # ------------------------------------------
 
 @app.get("/monitor/{pid}")
 def monitor_target(pid: int):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
+    validate_pid(pid)
 
     try:
         stats = get_process_tree_stats(pid, interval=1.0)
@@ -181,12 +303,7 @@ def live_monitor(
     samples: int = Query(default=5, ge=1, le=30),
     interval: float = Query(default=1.0, ge=0.2, le=5.0)
 ):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
+    validate_pid(pid)
 
     collected_samples = []
     process_status = "running"
@@ -227,7 +344,7 @@ def live_monitor(
 
 
 # ------------------------------------------
-# PERSISTENT MONITORING HISTORY
+# MONITORING HISTORY
 # ------------------------------------------
 
 @app.get("/monitor/{pid}/history")
@@ -235,12 +352,7 @@ def monitor_history(
     pid: int,
     limit: int = Query(default=20, ge=1, le=100)
 ):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
+    validate_pid(pid)
 
     total, samples = get_samples(pid, limit)
 
@@ -252,7 +364,7 @@ def monitor_history(
 
 
 # ------------------------------------------
-# BACKGROUND MONITORING
+# SINGLE-PROCESS BACKGROUND CONTROL
 # ------------------------------------------
 
 @app.post("/monitor/{pid}/start")
@@ -260,12 +372,7 @@ def start_background_monitor(
     pid: int,
     interval: float = Query(default=2.0, ge=1.0, le=60.0)
 ):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
+    validate_pid(pid)
 
     try:
         started, status = monitoring_manager.start(
@@ -296,12 +403,7 @@ def start_background_monitor(
 
 @app.post("/monitor/{pid}/stop")
 def stop_background_monitor(pid: int):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
+    validate_pid(pid)
 
     found, status = monitoring_manager.stop(pid)
 
@@ -320,11 +422,5 @@ def stop_background_monitor(pid: int):
 
 @app.get("/monitor/{pid}/status")
 def background_monitor_status(pid: int):
-
-    if pid <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid process ID"
-        )
-
+    validate_pid(pid)
     return monitoring_manager.get_status(pid)
