@@ -222,8 +222,34 @@
                 width: 100%;
             }
         }
+.charts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px;
+    margin-bottom: 22px;
+}
+
+.chart-container {
+    position: relative;
+    height: 300px;
+    width: 100%;
+}
+
+.chart-selector {
+    margin-bottom: 18px;
+    width: 100%;
+    max-width: 350px;
+}
+
+@media (max-width: 800px) {
+    .charts-grid {
+        grid-template-columns: 1fr;
+    }
+}
     </style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
+
 
 <body>
 
@@ -333,6 +359,37 @@
         </div>
 
     </section>
+        <!-- PERFORMANCE ANALYTICS -->
+
+<section class="panel">
+    <h2>Performance Analytics</h2>
+
+    <label for="chartPid" class="selector-heading">
+        Select process for performance charts:
+    </label>
+
+    <select id="chartPid" class="chart-selector">
+        <option value="">No monitored processes</option>
+    </select>
+
+    <div class="charts-grid">
+
+        <div class="panel">
+            <h2>CPU Usage (%)</h2>
+            <div class="chart-container">
+                <canvas id="cpuChart"></canvas>
+            </div>
+        </div>
+
+        <div class="panel">
+            <h2>Memory Usage (MB)</h2>
+            <div class="chart-container">
+                <canvas id="memoryChart"></canvas>
+            </div>
+        </div>
+
+    </div>
+</section>
 
 
     <!-- MONITORED PROCESS TABLE -->
@@ -711,6 +768,216 @@
             return null;
         }
     }
+         
+// ------------------------------------------
+// PERFORMANCE CHARTS
+// ------------------------------------------
+
+let cpuChart = null;
+let memoryChart = null;
+
+
+// Initialize both charts
+function initializeCharts() {
+
+    if (typeof Chart === "undefined") {
+        console.error("Chart.js failed to load.");
+        return;
+    }
+
+    const commonOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: {
+            intersect: false,
+            mode: "index"
+        },
+        scales: {
+            x: {
+                ticks: {
+                    color: "#94a3b8",
+                    maxTicksLimit: 8
+                },
+                grid: {
+                    color: "#263449"
+                }
+            },
+            y: {
+                beginAtZero: true,
+                ticks: {
+                    color: "#94a3b8"
+                },
+                grid: {
+                    color: "#263449"
+                }
+            }
+        },
+        plugins: {
+            legend: {
+                labels: {
+                    color: "#e5e7eb"
+                }
+            }
+        }
+    };
+
+    cpuChart = new Chart(
+        document.getElementById("cpuChart"),
+        {
+            type: "line",
+            data: {
+                labels: [],
+                datasets: [{
+                    label: "CPU Usage (%)",
+                    data: [],
+                    borderColor: "#38bdf8",
+                    backgroundColor: "rgba(56, 189, 248, 0.12)",
+                    fill: true,
+                    tension: 0.3,
+                    pointRadius: 2
+                }]
+            },
+            options: commonOptions
+        }
+    );
+
+    memoryChart = new Chart(
+        document.getElementById("memoryChart"),
+        {
+            type: "line",
+            data: {
+                labels: [],
+                datasets: [{
+                    label: "Memory Usage (MB)",
+                    data: [],
+                    borderColor: "#4ade80",
+                    backgroundColor: "rgba(74, 222, 128, 0.12)",
+                    fill: true,
+                    tension: 0.3,
+                    pointRadius: 2
+                }]
+            },
+            options: commonOptions
+        }
+    );
+}
+
+
+// Update available chart process IDs
+function updateChartProcessOptions() {
+
+    const select = document.getElementById("chartPid");
+
+    const runningSessions = monitoringSessions.filter(
+        session => session.status === "running"
+    );
+
+    const previousPid = select.value;
+
+    select.innerHTML = "";
+
+    if (runningSessions.length === 0) {
+
+        const option = document.createElement("option");
+
+        option.value = "";
+        option.textContent = "No running monitoring sessions";
+
+        select.appendChild(option);
+
+        if (cpuChart && memoryChart) {
+            cpuChart.data.labels = [];
+            cpuChart.data.datasets[0].data = [];
+            cpuChart.update();
+
+            memoryChart.data.labels = [];
+            memoryChart.data.datasets[0].data = [];
+            memoryChart.update();
+        }
+
+        return;
+    }
+
+    runningSessions.forEach(session => {
+
+        const option = document.createElement("option");
+
+        option.value = session.target_pid;
+        option.textContent = `PID: ${session.target_pid}`;
+
+        select.appendChild(option);
+    });
+
+    const stillAvailable = runningSessions.some(
+        session => String(session.target_pid) === previousPid
+    );
+
+    select.value = stillAvailable
+        ? previousPid
+        : String(runningSessions[0].target_pid);
+}
+
+
+// Load historical chart data from SQLite API
+async function refreshPerformanceCharts() {
+
+    if (!cpuChart || !memoryChart) {
+        return;
+    }
+
+    const pid = document.getElementById("chartPid").value;
+
+    if (!pid) {
+        return;
+    }
+
+    try {
+
+        const result = await apiRequest(
+            `/monitor/${pid}/history?limit=100`
+        );
+
+        const samples = (result.samples || [])
+            .filter(sample =>
+                sample.timestamp &&
+                Number.isFinite(Number(sample.total_cpu_usage)) &&
+                Number.isFinite(Number(sample.total_memory_mb))
+            )
+            .sort(
+                (a, b) =>
+                    new Date(a.timestamp) - new Date(b.timestamp)
+            );
+
+        const labels = samples.map(sample =>
+            new Date(sample.timestamp).toLocaleTimeString()
+        );
+
+        const cpuValues = samples.map(sample =>
+            Number(sample.total_cpu_usage)
+        );
+
+        const memoryValues = samples.map(sample =>
+            Number(sample.total_memory_mb)
+        );
+
+        cpuChart.data.labels = labels;
+        cpuChart.data.datasets[0].data = cpuValues;
+        cpuChart.update();
+
+        memoryChart.data.labels = labels;
+        memoryChart.data.datasets[0].data = memoryValues;
+        memoryChart.update();
+
+    } catch (error) {
+
+        console.error(
+            `Could not update charts for PID ${pid}:`,
+            error
+        );
+    }
+}
+
 
 
     // ------------------------------------------
@@ -718,6 +985,169 @@
     // ------------------------------------------
 
     async function renderProcessTable() {
+	
+let cpuChart = null;
+let memoryChart = null;
+
+function initializeCharts() {
+    const cpuCanvas = document.getElementById("cpuChart");
+    const memoryCanvas = document.getElementById("memoryChart");
+
+    if (!cpuCanvas || !memoryCanvas) {
+        console.error("Chart canvas elements not found.");
+        return;
+    }
+
+    cpuChart = new Chart(cpuCanvas, {
+        type: "line",
+        data: {
+            labels: [],
+            datasets: [{
+                label: "CPU Usage (%)",
+                data: [],
+                borderColor: "#38bdf8",
+                backgroundColor: "rgba(56, 189, 248, 0.15)",
+                fill: true,
+                tension: 0.3
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    title: {
+                        display: true,
+                        text: "CPU (%)"
+                    }
+                }
+            }
+        }
+    });
+
+    memoryChart = new Chart(memoryCanvas, {
+        type: "line",
+        data: {
+            labels: [],
+            datasets: [{
+                label: "Memory Usage (MB)",
+                data: [],
+                borderColor: "#a78bfa",
+                backgroundColor: "rgba(167, 139, 250, 0.15)",
+                fill: true,
+                tension: 0.3
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    title: {
+                        display: true,
+                        text: "Memory (MB)"
+                    }
+                }
+            }
+        }
+    });
+}
+
+function updateChartProcessOptions() {
+    const selector = document.getElementById("chartPid");
+    if (!selector) return;
+
+    const previousValue = selector.value;
+
+    selector.innerHTML = "";
+
+    const runningSessions = monitoringSessions.filter(
+        session => session.status === "running"
+    );
+
+    if (runningSessions.length === 0) {
+        selector.innerHTML =
+            '<option value="">No monitored processes</option>';
+
+        if (cpuChart && memoryChart) {
+            cpuChart.data.labels = [];
+            cpuChart.data.datasets[0].data = [];
+            memoryChart.data.labels = [];
+            memoryChart.data.datasets[0].data = [];
+
+            cpuChart.update();
+            memoryChart.update();
+        }
+        return;
+    }
+
+    runningSessions.forEach(session => {
+        const option = document.createElement("option");
+        option.value = session.target_pid;
+        option.textContent = `PID ${session.target_pid}`;
+        selector.appendChild(option);
+    });
+
+    if (
+        runningSessions.some(
+            session => String(session.target_pid) === previousValue
+        )
+    ) {
+        selector.value = previousValue;
+    }
+}
+
+async function refreshPerformanceCharts() {
+    const selector = document.getElementById("chartPid");
+    if (!selector || !cpuChart || !memoryChart) return;
+
+    const pid = selector.value;
+    if (!pid) return;
+
+    try {
+        const result = await apiRequest(
+            `/monitor/${pid}/history?limit=100`
+        );
+
+        const samples = (result.samples || [])
+            .filter(sample =>
+                sample.timestamp &&
+                Number.isFinite(Number(sample.total_cpu_usage)) &&
+                Number.isFinite(Number(sample.total_memory_mb))
+            )
+            .sort(
+                (a, b) =>
+                    new Date(a.timestamp) - new Date(b.timestamp)
+            );
+
+        const labels = samples.map(sample =>
+            new Date(sample.timestamp).toLocaleTimeString()
+        );
+
+        const cpuValues = samples.map(
+            sample => Number(sample.total_cpu_usage)
+        );
+
+        const memoryValues = samples.map(
+            sample => Number(sample.total_memory_mb)
+        );
+
+        cpuChart.data.labels = labels;
+        cpuChart.data.datasets[0].data = cpuValues;
+
+        memoryChart.data.labels = labels;
+        memoryChart.data.datasets[0].data = memoryValues;
+
+        cpuChart.update();
+        memoryChart.update();
+
+    } catch (error) {
+        console.error("Performance chart update failed:", error);
+    }
+}
+
 
         const table = document.getElementById("processTable");
 
@@ -881,6 +1311,7 @@
             const result = await apiRequest("/monitor/sessions");
 
             monitoringSessions = result.sessions || [];
+            updateChartProcessOptions();
 
             const running = monitoringSessions.filter(
                 session => session.status === "running"
@@ -898,6 +1329,7 @@
             renderSessionTable();
 
             await renderProcessTable();
+ 		await refreshPerformanceCharts();
 
         } catch (error) {
 
@@ -913,6 +1345,18 @@
     // ------------------------------------------
 
     async function initializeDashboard() {
+        initializeCharts();
+	initializeCharts();
+
+document.getElementById("chartPid").addEventListener(
+    "change",
+    refreshPerformanceCharts
+);
+
+document.getElementById("chartPid").addEventListener(
+    "change",
+    refreshPerformanceCharts
+);
 
         await checkConnection();
 
