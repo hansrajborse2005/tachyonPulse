@@ -1,17 +1,29 @@
 
+
 import threading
+import time
 
 import psutil
 
 from monitor import get_process_tree_stats
+from database import save_alert
 
 
 class MonitoringManager:
-    """Manage multiple background process-monitoring sessions."""
+    """Manage multiple background process-monitoring sessions and alerts."""
+
+    CPU_WARNING = 80.0
+    CPU_CRITICAL = 95.0
+
+    MEMORY_WARNING = 1024.0
+    MEMORY_CRITICAL = 2048.0
+
+    ALERT_COOLDOWN = 60.0
 
     def __init__(self):
         self._sessions = {}
         self._lock = threading.Lock()
+        self._last_alert_times = {}
 
     def start(self, pid, interval, save_callback):
         """Start monitoring a process in its own background thread."""
@@ -55,8 +67,73 @@ class MonitoringManager:
 
             return True, "running"
 
+    def _check_thresholds(self, pid, stats):
+        """Check CPU and memory usage and save alerts when thresholds are exceeded."""
+
+        metrics = [
+            {
+                "name": "cpu",
+                "value": stats.get("total_cpu_usage", 0),
+                "warning": self.CPU_WARNING,
+                "critical": self.CPU_CRITICAL,
+                "unit": "%"
+            },
+            {
+                "name": "memory",
+                "value": stats.get("total_memory_mb", 0),
+                "warning": self.MEMORY_WARNING,
+                "critical": self.MEMORY_CRITICAL,
+                "unit": "MB"
+            }
+        ]
+
+        now = time.monotonic()
+
+        for metric in metrics:
+            value = metric["value"]
+
+            if value >= metric["critical"]:
+                severity = "critical"
+                threshold = metric["critical"]
+
+            elif value >= metric["warning"]:
+                severity = "warning"
+                threshold = metric["warning"]
+
+            else:
+                continue
+
+            alert_key = (pid, metric["name"])
+
+            with self._lock:
+                last_alert = self._last_alert_times.get(alert_key, 0)
+
+                if now - last_alert < self.ALERT_COOLDOWN:
+                    continue
+
+                self._last_alert_times[alert_key] = now
+
+            message = (
+                f"{metric['name'].upper()} usage is {value:.2f}"
+                f"{metric['unit']} ({severity}). "
+                f"Threshold: {threshold:.2f}{metric['unit']}."
+            )
+
+            try:
+                save_alert(
+                    pid=pid,
+                    metric=metric["name"],
+                    severity=severity,
+                    value=value,
+                    threshold=threshold,
+                    message=message
+                )
+
+            except Exception as exc:
+                print(f"Failed to save performance alert for PID {pid}: {exc}")
+
     def _monitor_loop(self, pid, interval, stop_event, save_callback):
-        """Collect and save samples until monitoring stops."""
+        """Collect samples, check thresholds, and save data until monitoring stops."""
 
         try:
             while not stop_event.is_set():
@@ -69,6 +146,8 @@ class MonitoringManager:
                     break
 
                 save_callback(pid, stats)
+
+                self._check_thresholds(pid, stats)
 
                 if stop_event.wait(max(0.0, interval - 1.0)):
                     break

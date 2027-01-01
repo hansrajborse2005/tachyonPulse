@@ -5,6 +5,7 @@
 
 
 
+
 from collections import defaultdict, deque
 from threading import Lock
 from pathlib import Path
@@ -17,7 +18,13 @@ import psutil
 
 from monitor import get_process_tree_stats
 from monitoring_service import monitoring_manager
-from database import initialize_database, save_sample, get_samples
+from database import (
+    initialize_database,
+    save_sample,
+    get_samples,
+    get_alerts,
+    acknowledge_alert
+)
 
 
 # ------------------------------------------
@@ -67,6 +74,8 @@ def save_monitoring_sample(pid, stats):
 
 
 def validate_pid(pid):
+    """Validate process ID."""
+
     if pid <= 0:
         raise HTTPException(
             status_code=400,
@@ -161,11 +170,11 @@ def dashboard():
 def get_all_monitoring_sessions():
     """Get all known monitoring sessions."""
 
+    sessions = monitoring_manager.get_all_statuses()
+
     return {
-        "total_sessions": len(
-            monitoring_manager.get_all_statuses()
-        ),
-        "sessions": monitoring_manager.get_all_statuses()
+        "total_sessions": len(sessions),
+        "sessions": sessions
     }
 
 
@@ -360,6 +369,70 @@ def monitor_history(
         "target_pid": pid,
         "total_samples": total,
         "samples": samples
+    }
+
+
+# ------------------------------------------
+# PERFORMANCE ALERTS
+# ------------------------------------------
+
+@app.get("/alerts")
+def list_all_alerts(
+    limit: int = Query(default=100, ge=1, le=500)
+):
+    """Retrieve recent performance alerts."""
+
+    alerts = get_alerts(limit=limit)
+
+    return {
+        "total_alerts": len(alerts),
+        "alerts": alerts
+    }
+
+
+@app.get("/alerts/{pid}")
+def list_process_alerts(
+    pid: int,
+    limit: int = Query(default=100, ge=1, le=500)
+):
+    """Retrieve performance alerts for one process."""
+
+    validate_pid(pid)
+
+    alerts = get_alerts(
+        pid=pid,
+        limit=limit
+    )
+
+    return {
+        "target_pid": pid,
+        "total_alerts": len(alerts),
+        "alerts": alerts
+    }
+
+
+@app.post("/alerts/{alert_id}/acknowledge")
+def acknowledge_performance_alert(alert_id: int):
+    """Acknowledge a performance alert."""
+
+    if alert_id <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid alert ID"
+        )
+
+    updated = acknowledge_alert(alert_id)
+
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail="Alert not found"
+        )
+
+    return {
+        "alert_id": alert_id,
+        "status": "acknowledged",
+        "message": "Alert acknowledged successfully"
     }
 
 
